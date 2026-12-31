@@ -36,6 +36,8 @@ the real one from every other program:
 
 - Connect the controller and start x360ce Lite **before** the game. A game that is already running keeps the controller it
   has opened.
+- If a game finds no controller, it may listen to the first one only, and the hidden one still holds that place. Unplug the
+  controller, start x360ce Lite, plug the controller in again, and then start the game.
 - The window says whether hiding is on. Clear `Hide the real controller from games` to do without.
 - Switching off or closing x360ce Lite shows the controller again. If it was ended by force, the next start does that.
 - It takes out of HidHide's lists only what it added itself. Where HidHide's other settings stand in the way, it changes
