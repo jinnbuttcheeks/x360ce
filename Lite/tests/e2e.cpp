@@ -4,6 +4,7 @@
 // Runs the built program against a second virtual controller that stands in for the real one, and measures it.
 // Needs the ViGEmBus driver and two free XInput places. Do not run it while a game is open, or touch a controller.
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cwchar>
 #include <random>
@@ -275,6 +276,47 @@ static void test_unchanged(HWND window) {
 	check(wrong == 0, "at 100 % and 100 % the output equals the input, 200 random states");
 }
 
+static std::atomic<bool> busy;
+
+static DWORD WINAPI keep_busy(void*) {
+	while (busy)
+		YieldProcessor();
+	return 0;
+}
+
+// A game may fill every core at raised priority. The controller must not wait for it.
+static void test_under_load() {
+	SYSTEM_INFO system;
+	GetSystemInfo(&system);
+	const HANDLE self = GetCurrentProcess();
+	SetPriorityClass(self, HIGH_PRIORITY_CLASS);
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+	busy = true;
+	std::vector<HANDLE> threads;
+	for (DWORD i = 0; i < system.dwNumberOfProcessors; i++)
+		threads.push_back(CreateThread(nullptr, 0, keep_busy, nullptr, 0, nullptr));
+	double longest = 0;
+	for (int i = 1; i <= 500; i++) {
+		const auto rx = static_cast<int16_t>(i * 7);
+		PadState state;
+		const double start = now_ms();
+		send({ .rx = rx });
+		while (!(xinput.read(output, state) && state.report.rx == rx) && now_ms() - start < 200) {}
+		longest = std::max(longest, now_ms() - start);
+		Sleep(4);
+	}
+	busy = false;
+	for (const HANDLE thread : threads) {
+		WaitForSingleObject(thread, INFINITE);
+		CloseHandle(thread);
+	}
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+	SetPriorityClass(self, NORMAL_PRIORITY_CLASS);
+	send({});
+	std::printf("        with every core busy: longest %.2f ms from the real controller's driver to the game\n", longest);
+	check(longest < 20, "a busy processor does not hold the controller up");
+}
+
 static void measure(HANDLE process) {
 	std::vector<double> delays, totals;
 	std::mt19937 random(2);
@@ -370,6 +412,7 @@ int wmain(int count, wchar_t** arguments) {
 	write_ini(100, 100, 1);
 	if (start_and_find(process) && choose_fake()) {
 		test_unchanged(window_of(process));
+		test_under_load();
 		measure(process.hProcess);
 		close_program(process);
 	} else

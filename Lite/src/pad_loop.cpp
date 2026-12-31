@@ -297,8 +297,10 @@ bool padloop_start(HWND notify, const std::atomic<uint64_t>& settings) noexcept 
 	if (!stopEvent || !settingsEvent)
 		return false;
 	thread = CreateThread(nullptr, 0, thread_main, nullptr, 0, nullptr);
+	// A game that fills the processor at raised priority kept a lower thread waiting for up to 200 ms. This one runs
+	// for a few microseconds at a time, so it takes nothing noticeable from the game.
 	if (thread)
-		SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+		SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL);
 	return thread != nullptr;
 }
 
