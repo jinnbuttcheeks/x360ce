@@ -60,6 +60,7 @@ void load_settings() noexcept {
 	settings.hip = static_cast<uint8_t>(lite::clamp_percent(read_number(L"Hip", settings.hip)));
 	settings.ads = static_cast<uint8_t>(lite::clamp_percent(read_number(L"Ads", settings.ads)));
 	settings.deadZone = static_cast<uint8_t>(lite::clamp_dead_zone(read_number(L"DeadZone", 0)));
+	settings.recoil = static_cast<uint8_t>(lite::clamp_recoil(read_number(L"Recoil", 0)));
 	settings.enabled = read_number(L"Enabled", 1) != 0;
 	hideController = read_number(L"Hide", 1) != 0;
 	const int on = read_number(L"AdsOn", settings.adsOn);
@@ -79,6 +80,7 @@ void save_settings() noexcept {
 	write_number(L"Hip", settings.hip);
 	write_number(L"Ads", settings.ads);
 	write_number(L"DeadZone", settings.deadZone);
+	write_number(L"Recoil", settings.recoil);
 	write_number(L"Enabled", settings.enabled);
 }
 
@@ -124,6 +126,8 @@ void show_values(HWND window) noexcept {
 	SetDlgItemTextW(window, IDC_ADS_VALUE, text);
 	swprintf_s(text, L"%d %%", settings.deadZone);
 	SetDlgItemTextW(window, IDC_DEAD_ZONE_VALUE, text);
+	swprintf_s(text, L"%d %%", settings.recoil);
+	SetDlgItemTextW(window, IDC_RECOIL_VALUE, text);
 }
 
 // ---- Hiding the real controller ----
@@ -231,6 +235,7 @@ INT_PTR CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 		setup_slider(window, IDC_HIP, settings.hip);
 		setup_slider(window, IDC_ADS, settings.ads);
 		setup_slider(window, IDC_DEAD_ZONE, settings.deadZone, 0, lite::MaxDeadZone);
+		setup_slider(window, IDC_RECOIL, settings.recoil, 0, lite::MaxRecoil);
 		show_values(window);
 		CheckDlgButton(window, IDC_HIDE, hideController ? BST_CHECKED : BST_UNCHECKED);
 		show_hiding(window, HideState::Off);
@@ -239,6 +244,7 @@ INT_PTR CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 		settings.hip = static_cast<uint8_t>(SendDlgItemMessageW(window, IDC_HIP, TBM_GETPOS, 0, 0));
 		settings.ads = static_cast<uint8_t>(SendDlgItemMessageW(window, IDC_ADS, TBM_GETPOS, 0, 0));
 		settings.deadZone = static_cast<uint8_t>(SendDlgItemMessageW(window, IDC_DEAD_ZONE, TBM_GETPOS, 0, 0));
+		settings.recoil = static_cast<uint8_t>(SendDlgItemMessageW(window, IDC_RECOIL, TBM_GETPOS, 0, 0));
 		show_values(window);
 		apply_settings();
 		if (LOWORD(wParam) == TB_ENDTRACK)

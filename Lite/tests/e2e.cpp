@@ -229,6 +229,17 @@ static void test_window(const PROCESS_INFORMATION& process) {
 	check(shows({ .rx = 16000 }), "a moved slider applies while the stick is held still");
 	check(GetPrivateProfileIntW(L"Lite", L"Hip", 0, ini) == 80, "the first change is saved");
 
+	const HWND recoil = GetDlgItem(window, IDC_RECOIL);
+	SendMessageW(recoil, TBM_SETPOS, TRUE, 25);
+	SendMessageW(window, WM_HSCROLL, TB_ENDTRACK, reinterpret_cast<LPARAM>(recoil));
+	send({ .rt = 255 });
+	check(shows({ .rt = 255 }), "recoil control does nothing with the right trigger alone");
+	send({ .lt = 255, .rt = 255 });
+	check(shows({ .lt = 255, .rt = 255, .ry = -8192 }), "recoil control 25 % pulls down while aiming and firing");
+	send({ .lt = 255 });
+	check(shows({ .lt = 255 }), "and stops with the fire trigger");
+	check(GetPrivateProfileIntW(L"Lite", L"Recoil", 0, ini) == 25, "recoil control is saved");
+
 	XINPUT_VIBRATION vibration{ 65535, 0 };
 	xinput.set(static_cast<DWORD>(output), &vibration);
 	wait_for([] { return largeMotor == 255; }, 200);

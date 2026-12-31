@@ -1,7 +1,8 @@
 # x360ce Lite
 
 Changes the sensitivity of the right stick outside the game: one value for hip fire, another while the left trigger is
-held (ADS). Everything else on the controller passes through unchanged, vibration and the Guide button included.
+held (ADS). It can also pull the view down while you aim and fire, against recoil. Everything else on the controller
+passes through unchanged, vibration and the Guide button included.
 
 It is one small native program with one window. It reads your XInput controller up to 1000 times a second and feeds a
 virtual Xbox 360 controller through the [ViGEmBus](https://github.com/nefarius/ViGEmBus) driver, which must be installed.
@@ -10,7 +11,8 @@ virtual Xbox 360 controller through the [ViGEmBus](https://github.com/nefarius/V
 
 Do not run this program with Call of Duty or any other online game that bans programs like it: see Activision's
 [security policy](https://support.activision.com/articles/call-of-duty-security-and-enforcement-policy), which lists "input
-mapping software" as unauthorized. x360ce Lite does nothing to hide itself, HidHide or its virtual controller.
+mapping software" as unauthorized. Many online games treat recoil control in particular as cheating, so keep it for offline
+games and those that allow it. x360ce Lite does nothing to hide itself, HidHide or its virtual controller.
 
 ## Use
 
@@ -26,8 +28,16 @@ With several controllers connected, press a button on the one to use.
 - **Above 100 %** the stick reaches full speed before its edge. The top speed itself does not rise: for that, raise the
   sensitivity in the game.
 
+`Recoil control` pulls the right stick down while both triggers are held, from 0 % (off) to 60 % of the full turning speed:
+
+- Start with 10 %, fire at a wall while aiming, and raise it until the view stays level. If the view sinks, lower it.
+- The pull is steady and the same for every weapon, so weapons with more or less recoil need another value.
+- If a low value does nothing, the pull stays inside the game's dead zone: set `Game dead zone` first.
+- Your own stick movement is added to the pull. `ADS` does not change its strength.
+- With inverted look (pushing the stick up looks down) the pull goes the wrong way: leave it at 0 %.
+
 Settings are kept in `%APPDATA%\x360ce-lite\settings.ini`. `AdsOn` and `AdsOff` there, from 0 to 255, set how far the left
-trigger is pulled when ADS starts and ends. `AdsOff` must be the smaller one.
+trigger is pulled when ADS starts and ends, and the right one when recoil control does. `AdsOff` must be the smaller one.
 
 ## Hiding the real controller
 

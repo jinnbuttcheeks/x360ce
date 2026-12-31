@@ -98,7 +98,7 @@ private:
 	int own = -1;
 	int source = -1;
 	unsigned connected = 0;
-	bool aiming = false;
+	lite::Held held;
 	Report lastRead{};
 	uint64_t lastWord = 0;
 	bool readOnce = false;
@@ -189,7 +189,7 @@ private:
 	void release_source() noexcept {
 		move_rumble(-1);
 		source = -1;
-		aiming = false;
+		held = {};
 	}
 
 	void search() noexcept {
@@ -242,13 +242,13 @@ private:
 		lastWord = word;
 		lastChange = now;
 		set_period(ActivePeriodMs);
-		send(lite::map_report(state.report, lite::unpack(word), aiming));
+		send(lite::map_report(state.report, lite::unpack(word), held));
 		if (target)
 			show(LoopState::Active);
 	}
 
 	void show(LoopState state) noexcept {
-		set_status({ .state = state, .source = static_cast<int8_t>(source), .own = static_cast<int8_t>(own), .aiming = aiming });
+		set_status({ .state = state, .source = static_cast<int8_t>(source), .own = static_cast<int8_t>(own), .aiming = held.aiming });
 	}
 
 	// Asking an empty place is slow, so all four are asked only now and then.

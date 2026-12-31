@@ -60,34 +60,60 @@ static void low_values_get_past_the_dead_zone() {
 			}
 }
 
+static void recoil_pulls_down_past_the_dead_zone() {
+	CHECK((pull_down({ 5000, 5000 }, 0, 50) == Stick{ 5000, 5000 }));
+	CHECK((pull_down({ 0, 0 }, 25) == Stick{ 0, -8192 }));
+	CHECK((pull_down({ 4000, 8192 }, 25) == Stick{ 4000, 0 })); // Pushing up as fast holds the view still.
+	CHECK((pull_down({ 0, 8192 }, 25, 0) == Stick{ 0, 0 }));
+	CHECK((pull_down({ 0, -32768 }, 60) == Stick{ 0, -32768 }));
+	CHECK((pull_down({ 0, 0 }, 20, 50) == Stick{ 0, -19661 })); // Half the way is ignored, then a fifth of the rest.
+	CHECK((pull_down({ 900, -700 }, 20, 50) == Stick{ 0, -19661 })); // A stick resting inside the dead zone adds nothing.
+	for (int deadZone : { 0, 25, 50, 70 })
+		for (int y = -32768; y <= 32767; y += 97) {
+			const Stick in{ 0, static_cast<int16_t>(y) };
+			const auto speed = [deadZone](Stick stick) { return stick.y < 0 ? -seen_by_game(stick, deadZone) : seen_by_game(stick, deadZone); };
+			CHECK(std::abs(speed(pull_down(in, 30, deadZone)) - std::max(-1.0, speed(in) - 0.3)) < 0.0003);
+		}
+}
+
+static void recoil_needs_both_triggers() {
+	const Settings s{ .recoil = 25 };
+	Held held;
+	CHECK(map_report({ .rt = 255 }, s, held).ry == 0);
+	CHECK(map_report({ .lt = 255 }, s, held).ry == 0);
+	CHECK((map_report({ .lt = 255, .rt = 255 }, s, held) == Report{ .lt = 255, .rt = 255, .ry = -8192 }));
+	CHECK(map_report({ .lt = 255, .rt = 30 }, s, held).ry == -8192); // Between the limits it keeps pulling.
+	CHECK(map_report({ .lt = 255, .rt = 24 }, s, held).ry == 0);
+}
+
 static void aims_with_hysteresis() {
 	bool aiming = false;
 	const struct { uint8_t trigger; bool expected; } steps[] = {
 		{ 0, false }, { 39, false }, { 40, true }, { 30, true }, { 24, false }, { 30, false }, { 255, true }, { 0, false } };
 	for (const auto& step : steps) {
-		aiming = update_ads(aiming, step.trigger, 40, 24);
+		aiming = update_trigger(aiming, step.trigger, 40, 24);
 		CHECK(aiming == step.expected);
 	}
 }
 
 static void changes_only_the_right_stick() {
 	const Settings s{ .hip = 50, .ads = 25 };
-	bool aiming = false;
+	Held held;
 	Report in{ 0xFFFF, 0, 200, 1111, -2222, 20000, -10000 };
 	Report expected = in;
 	expected.rx = 10000;
 	expected.ry = -5000;
-	CHECK(map_report(in, s, aiming) == expected);
-	CHECK(!aiming);
+	CHECK(map_report(in, s, held) == expected);
+	CHECK(!held.aiming);
 	in.lt = expected.lt = 255;
 	expected.rx = 5000;
 	expected.ry = -2500;
-	CHECK(map_report(in, s, aiming) == expected);
-	CHECK(aiming);
+	CHECK(map_report(in, s, held) == expected);
+	CHECK(held.aiming);
 }
 
 static void settings_survive_packing() {
-	const Settings s{ .hip = 200, .ads = 10, .adsOn = 255, .adsOff = 254, .deadZone = 70, .enabled = false };
+	const Settings s{ .hip = 200, .ads = 10, .adsOn = 255, .adsOff = 254, .deadZone = 70, .recoil = 60, .enabled = false };
 	CHECK(unpack(pack(s)) == s);
 	CHECK(unpack(pack(Settings{})) == Settings{});
 	CHECK(clamp_percent(9) == 100);
@@ -95,6 +121,7 @@ static void settings_survive_packing() {
 	CHECK(clamp_percent(10) == 10);
 	CHECK(clamp_percent(200) == 200);
 	CHECK(clamp_dead_zone(70) == 70 && clamp_dead_zone(71) == 0 && clamp_dead_zone(-1) == 0);
+	CHECK(clamp_recoil(60) == 60 && clamp_recoil(61) == 0 && clamp_recoil(-1) == 0);
 }
 
 static void picks_the_real_controller() {
@@ -170,6 +197,8 @@ int main() {
 	scales_and_rounds();
 	stops_at_the_edge_and_keeps_direction();
 	low_values_get_past_the_dead_zone();
+	recoil_pulls_down_past_the_dead_zone();
+	recoil_needs_both_triggers();
 	aims_with_hysteresis();
 	changes_only_the_right_stick();
 	settings_survive_packing();

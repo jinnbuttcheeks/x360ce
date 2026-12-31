@@ -27,16 +27,19 @@ inline constexpr int MinPercent = 10;
 inline constexpr int MaxPercent = 200;
 inline constexpr int DefaultPercent = 100;
 inline constexpr int MaxDeadZone = 70;
+inline constexpr int MaxRecoil = 60;
 inline constexpr int SlotCount = 4;
 
 struct Settings {
 	uint8_t hip = DefaultPercent;
 	uint8_t ads = DefaultPercent;
-	// The left trigger aims from adsOn up, and stops aiming at adsOff and below.
+	// The left trigger aims from adsOn up, and stops aiming at adsOff and below. The right one fires at the same limits.
 	uint8_t adsOn = 40;
 	uint8_t adsOff = 24;
 	// How much of the stick's way the game ignores, in percent.
 	uint8_t deadZone = 0;
+	// How fast the view is pulled down while aiming and firing, in percent of the full turning speed.
+	uint8_t recoil = 0;
 	bool enabled = true;
 	bool operator==(const Settings&) const = default;
 };
@@ -48,14 +51,17 @@ constexpr int clamp_percent(int percent) noexcept {
 
 constexpr int clamp_dead_zone(int percent) noexcept { return percent < 0 || percent > MaxDeadZone ? 0 : percent; }
 
+constexpr int clamp_recoil(int percent) noexcept { return percent < 0 || percent > MaxRecoil ? 0 : percent; }
+
 constexpr uint64_t pack(const Settings& s) noexcept {
 	return uint64_t{ s.hip } | uint64_t{ s.ads } << 8 | uint64_t{ s.adsOn } << 16 | uint64_t{ s.adsOff } << 24
-		| uint64_t{ s.enabled } << 32 | uint64_t{ s.deadZone } << 40;
+		| uint64_t{ s.enabled } << 32 | uint64_t{ s.deadZone } << 40 | uint64_t{ s.recoil } << 48;
 }
 
 constexpr Settings unpack(uint64_t word) noexcept {
 	return { static_cast<uint8_t>(word), static_cast<uint8_t>(word >> 8), static_cast<uint8_t>(word >> 16),
-		static_cast<uint8_t>(word >> 24), static_cast<uint8_t>(word >> 40), (word >> 32 & 1) != 0 };
+		static_cast<uint8_t>(word >> 24), static_cast<uint8_t>(word >> 40), static_cast<uint8_t>(word >> 48),
+		(word >> 32 & 1) != 0 };
 }
 
 // Both axes are scaled by one factor, which is lowered when the longer axis would pass the end of its range.
@@ -77,14 +83,47 @@ constexpr Stick scale_stick(Stick in, int percent, int deadZone = 0) noexcept {
 	return { scale(in.x), scale(in.y) };
 }
 
-// Between the two limits the answer stays as it was, so a trigger resting on a limit does not flicker.
-constexpr bool update_ads(bool wasAiming, uint8_t trigger, uint8_t on, uint8_t off) noexcept {
-	return trigger >= on || (wasAiming && trigger > off);
+// Adds a steady downward pull to the stick. The pull is added to what the game makes of the stick, not to the stick
+// itself: a small pull alone would stay inside the game's dead zone and do nothing.
+constexpr Stick pull_down(Stick in, int percent, int deadZone = 0) noexcept {
+	if (percent == 0)
+		return in;
+	const double ignored = deadZone * 32768 / 100.0;
+	const double range = 32768 - ignored;
+	const int longest = std::max(std::abs(int{ in.x }), std::abs(int{ in.y }));
+	const double seen = longest > ignored ? (longest - ignored) / longest : 0;
+	const double x = in.x * seen;
+	const double y = in.y * seen - range * percent / 100.0;
+	const double wanted = std::max(x < 0 ? -x : x, y < 0 ? -y : y);
+	if (wanted < 0.5)
+		return {};
+	const double factor = (ignored + std::min(wanted, range)) / wanted;
+	const auto place = [factor](double value) {
+		const double scaled = value * factor;
+		const int rounded = static_cast<int>(scaled < 0 ? scaled - 0.5 : scaled + 0.5);
+		return static_cast<int16_t>(std::clamp(rounded, -32768, 32767));
+	};
+	return { place(x), place(y) };
 }
 
-constexpr Report map_report(const Report& in, const Settings& s, bool& aiming) noexcept {
-	aiming = update_ads(aiming, in.lt, s.adsOn, s.adsOff);
-	const Stick right = scale_stick({ in.rx, in.ry }, aiming ? s.ads : s.hip, s.deadZone);
+// Between the two limits the answer stays as it was, so a trigger resting on a limit does not flicker.
+constexpr bool update_trigger(bool wasHeld, uint8_t trigger, uint8_t on, uint8_t off) noexcept {
+	return trigger >= on || (wasHeld && trigger > off);
+}
+
+struct Held {
+	bool aiming = false;
+	bool firing = false;
+	bool operator==(const Held&) const = default;
+};
+
+// The pull needs both triggers: the right one alone is the accelerator in many games, where it would drag the view down.
+constexpr Report map_report(const Report& in, const Settings& s, Held& held) noexcept {
+	held.aiming = update_trigger(held.aiming, in.lt, s.adsOn, s.adsOff);
+	held.firing = update_trigger(held.firing, in.rt, s.adsOn, s.adsOff);
+	Stick right = scale_stick({ in.rx, in.ry }, held.aiming ? s.ads : s.hip, s.deadZone);
+	if (held.aiming && held.firing)
+		right = pull_down(right, s.recoil, s.deadZone);
 	Report out = in;
 	out.rx = right.x;
 	out.ry = right.y;
