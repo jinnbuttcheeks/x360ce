@@ -7,8 +7,12 @@
 #include <cstdio>
 #include <cwchar>
 #include <random>
+#include <utility>
 #include <vector>
 #include "../src/xinput_pads.h"
+#include "../src/resource.h"
+#include <commctrl.h>
+#include <intrin.h>
 #include <psapi.h>
 
 using lite::Report;
@@ -21,6 +25,7 @@ static int fakeSlot = -1;
 static int output = -1;
 static volatile LONG largeMotor = -1;
 static int failures;
+static HANDLE job; // Ends the program with this test, however the test ends.
 
 static void check(bool passed, const char* what) {
 	std::printf("%s  %s\n", passed ? "ok    " : "FAILED", what);
@@ -81,20 +86,17 @@ static void unplug_fake() {
 	fake = nullptr;
 }
 
-static double cpu_ms(HANDLE process) {
-	FILETIME created, exited, kernel, user;
-	GetProcessTimes(process, &created, &exited, &kernel, &user);
-	const auto ms = [](FILETIME t) { return (uint64_t{ t.dwHighDateTime } << 32 | t.dwLowDateTime) / 10'000.0; };
-	return ms(kernel) + ms(user);
-}
-
-// Percent of one core over the time given, while something is done every millisecond.
+// By processor cycles: GetProcessTimes counts in steps of 15.6 ms, too coarse for a program that uses next to nothing.
 template <class F> static double cpu_percent(HANDLE process, int milliseconds, F each) {
-	const double cpu = cpu_ms(process);
+	ULONG64 before = 0, after = 0;
+	QueryProcessCycleTime(process, &before);
+	const ULONG64 clock = __rdtsc();
 	const double start = now_ms();
 	while (now_ms() - start < milliseconds)
 		each();
-	return (cpu_ms(process) - cpu) * 100 / (now_ms() - start);
+	const ULONG64 elapsed = __rdtsc() - clock;
+	QueryProcessCycleTime(process, &after);
+	return static_cast<double>(after - before) * 100 / static_cast<double>(elapsed);
 }
 
 static wchar_t folder[MAX_PATH];
@@ -113,7 +115,10 @@ static PROCESS_INFORMATION start_program() {
 	swprintf_s(command, L"\"%sx360ce-lite.exe\" --ini \"%s\"", folder, ini);
 	STARTUPINFOW startup{ .cb = sizeof(startup), .dwFlags = STARTF_USESHOWWINDOW, .wShowWindow = SW_SHOWMINNOACTIVE };
 	PROCESS_INFORMATION process{};
-	CreateProcessW(nullptr, command, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process);
+	if (CreateProcessW(nullptr, command, nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &startup, &process)) {
+		AssignProcessToJobObject(job, process.hProcess);
+		ResumeThread(process.hThread);
+	}
 	return process;
 }
 
@@ -128,6 +133,14 @@ static HWND window_of(const PROCESS_INFORMATION& process) {
 		return FALSE;
 	}, reinterpret_cast<LPARAM>(&search));
 	return search.found;
+}
+
+static void end_failed(PROCESS_INFORMATION& process, const char* what) {
+	check(false, what);
+	if (process.hProcess) {
+		TerminateProcess(process.hProcess, 1);
+		WaitForSingleObject(process.hProcess, 5000);
+	}
 }
 
 static void close_program(PROCESS_INFORMATION& process) {
@@ -203,24 +216,74 @@ static void test_reconnect() {
 	check(plug_fake() && fakeSlot != output && choose_fake(), "it works again after it comes back");
 }
 
-static void test_unchanged() {
+// Moves the sliders and the box as a person does, and looks at the output and at the file.
+static void test_window(const PROCESS_INFORMATION& process) {
+	const HWND window = window_of(process);
+	const HWND hip = GetDlgItem(window, IDC_HIP);
+	const Report in{ .rx = 20000 };
+	send(in);
+	check(shows({ .rx = 10000 }), "the old value applies before a slider moves");
+	SendMessageW(hip, TBM_SETPOS, TRUE, 80);
+	SendMessageW(window, WM_HSCROLL, TB_ENDTRACK, reinterpret_cast<LPARAM>(hip));
+	check(shows({ .rx = 16000 }), "a moved slider applies while the stick is held still");
+	check(GetPrivateProfileIntW(L"Lite", L"Hip", 0, ini) == 80, "the first change is saved");
+
+	XINPUT_VIBRATION vibration{ 65535, 0 };
+	xinput.set(static_cast<DWORD>(output), &vibration);
+	wait_for([] { return largeMotor == 255; }, 200);
+	send({ .buttons = 0x1000, .rx = 20000 });
+	SendMessageW(GetDlgItem(window, IDC_ENABLED), BM_CLICK, 0, 0);
+	check(wait_for([] { return !(connected() >> output & 1); }, 2000), "switching off unplugs the virtual controller, held button and all");
+	check(wait_for([] { return largeMotor == 0; }, 200), "switching off stops the vibration");
+	check(GetPrivateProfileIntW(L"Lite", L"Enabled", 1, ini) == 0, "switched off is saved");
+	const unsigned before = connected();
+	SendMessageW(GetDlgItem(window, IDC_ENABLED), BM_CLICK, 0, 0);
+	unsigned added = 0;
+	check(wait_for([&] { return (added = connected() & ~before) != 0; }, 5000), "switching on plugs it in again");
+	for (output = 0; output < 3 && !(added >> output & 1); output++) {}
+	check(shows({ .buttons = 0x1000, .rx = 16000 }, 3000) || choose_fake(), "and it works");
+	send({});
+}
+
+// Windows adds Guide to Start and Back held together, but only for the program whose window is in front. A game in
+// front never gets that from this program, which is then behind it.
+static uint16_t as_read_by(HWND window, uint16_t buttons) {
+	constexpr uint16_t startAndBack = 0x0030, guide = 0x0400;
+	const bool chord = (buttons & startAndBack) == startAndBack && GetForegroundWindow() == window;
+	return chord ? static_cast<uint16_t>(buttons | guide) : buttons;
+}
+
+static void test_unchanged(HWND window) {
 	std::mt19937 random(1);
 	int wrong = 0;
 	for (int i = 0; i < 200; i++) {
 		const auto stick = [&] { return static_cast<int16_t>(random()); };
 		const Report in{ static_cast<uint16_t>(random() & 0xF7FF), static_cast<uint8_t>(random()), static_cast<uint8_t>(random()), stick(), stick(), stick(), stick() };
 		send(in);
-		wrong += !shows(in);
+		Report expected = in;
+		expected.buttons = as_read_by(window, in.buttons);
+		if (shows(expected))
+			continue;
+		wrong++;
+		PadState real{}, out{};
+		xinput.read(fakeSlot, real);
+		xinput.read(output, out);
+		for (const auto& [name, r] : { std::pair{ "sent", in }, std::pair{ "real", real.report }, std::pair{ "output", out.report } })
+			std::printf("        %-6s %04X %3d %3d %6d %6d %6d %6d\n", name, r.buttons, r.lt, r.rt, r.lx, r.ly, r.rx, r.ry);
 	}
 	send({});
 	check(wrong == 0, "at 100 % and 100 % the output equals the input, 200 random states");
 }
 
 static void measure(HANDLE process) {
-	std::vector<double> delays;
+	std::vector<double> delays, totals;
+	std::mt19937 random(2);
 	for (int i = 0; i < 1000; i++) {
 		const Report in{ .rx = static_cast<int16_t>(i % 2 ? 10000 + i : -10000 - i) };
 		PadState state;
+		// At any moment between two reads of the program, not always the same one.
+		const double sendAt = now_ms() + (random() % 1000) / 1000.0;
+		while (now_ms() < sendAt) {}
 		const double start = now_ms();
 		send(in);
 		// The time the change takes to reach a reader of the stand-in itself is the driver's, not the program's.
@@ -228,9 +291,12 @@ static void measure(HANDLE process) {
 		const double arrived = now_ms();
 		while (!(xinput.read(output, state) && state.report.rx == in.rx) && now_ms() - start < 100) {}
 		delays.push_back(now_ms() - arrived);
+		totals.push_back(now_ms() - start);
 		Sleep(2 + i % 3);
 	}
 	std::sort(delays.begin(), delays.end());
+	std::sort(totals.begin(), totals.end());
+	std::printf("        from the real controller's driver to the game: median %.2f ms, 99 %% under %.2f ms\n", totals[500], totals[990]);
 	std::printf("        added delay: median %.2f ms, 99 %% under %.2f ms, longest %.2f ms\n", delays[500], delays[990], delays[999]);
 	check(delays[500] <= 1.0 && delays[990] <= 2.5, "added delay is within its target");
 
@@ -275,6 +341,14 @@ int wmain(int count, wchar_t** arguments) {
 		return 2;
 	}
 	const unsigned present = connected();
+	if (__popcnt(present) > 2) {
+		std::puts("Two free XInput places are needed. Disconnect a controller.");
+		return 2;
+	}
+	job = CreateJobObjectW(nullptr, nullptr);
+	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+	SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
 	if (!plug_fake()) {
 		std::puts("The stand-in controller did not appear.");
 		unplug_fake();
@@ -288,31 +362,34 @@ int wmain(int count, wchar_t** arguments) {
 		test_scaling();
 		test_rumble();
 		test_reconnect();
+		test_window(process);
 		close_program(process);
 	} else
-		check(false, "the program plugs in its virtual controller");
+		end_failed(process, "the program plugs in its virtual controller and passes input on");
 
 	write_ini(100, 100, 1);
 	if (start_and_find(process) && choose_fake()) {
-		test_unchanged();
+		test_unchanged(window_of(process));
 		measure(process.hProcess);
 		close_program(process);
 	} else
-		check(false, "the program starts again");
+		end_failed(process, "the program starts again");
 
 	write_ini(100, 100, 0);
 	const unsigned before = connected();
 	process = start_program();
+	if (!process.hProcess)
+		return 1;
 	Sleep(2000);
 	check(connected() == before, "switched off, it plugs in nothing");
 	const double off = cpu_percent(process.hProcess, 5000, [] { Sleep(100); });
 	std::printf("        processor while off: %.2f %%\n", off);
 	output = 0;
 	PostMessageW(window_of(process), WM_CLOSE, 0, 0);
-	if (WaitForSingleObject(process.hProcess, 5000) != WAIT_OBJECT_0) {
-		check(false, "switched off, it closes");
-		TerminateProcess(process.hProcess, 1);
-	}
+	DWORD code = 1;
+	WaitForSingleObject(process.hProcess, 5000);
+	GetExitCodeProcess(process.hProcess, &code);
+	check(code == 0, "switched off, it closes with exit code 0");
 
 	unplug_fake();
 	v.vigem_disconnect(client);

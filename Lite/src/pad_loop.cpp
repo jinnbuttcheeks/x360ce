@@ -27,8 +27,10 @@ std::atomic<LoopStatus> status;
 std::atomic<uint32_t> lastError;
 
 XInput xinput;
-// The slot vibration goes to. The bus calls back on a thread of its own.
-std::atomic<int> rumbleSlot{ -1 };
+// The slot vibration goes to. The bus calls back on a thread of its own, so both threads hold the lock from reading
+// the slot to writing the vibration: otherwise a late call could start the motors after they were stopped.
+SRWLOCK rumbleLock = SRWLOCK_INIT;
+int rumbleSlot = -1;
 
 void set_status(const LoopStatus& now) noexcept {
 	if (status.exchange(now) != now)
@@ -36,38 +38,49 @@ void set_status(const LoopStatus& now) noexcept {
 }
 
 void on_rumble(PVIGEM_CLIENT, PVIGEM_TARGET, uint8_t large, uint8_t small_, uint8_t) {
-	const int slot = rumbleSlot.load();
-	if (slot < 0)
-		return;
 	XINPUT_VIBRATION vibration{ static_cast<WORD>(large * 257), static_cast<WORD>(small_ * 257) };
-	xinput.set(static_cast<DWORD>(slot), &vibration);
+	AcquireSRWLockExclusive(&rumbleLock);
+	if (rumbleSlot >= 0)
+		xinput.set(static_cast<DWORD>(rumbleSlot), &vibration);
+	ReleaseSRWLockExclusive(&rumbleLock);
+}
+
+void move_rumble(int slot) noexcept {
+	AcquireSRWLockExclusive(&rumbleLock);
+	if (rumbleSlot >= 0) {
+		XINPUT_VIBRATION none{};
+		xinput.set(static_cast<DWORD>(rumbleSlot), &none);
+	}
+	rumbleSlot = slot;
+	ReleaseSRWLockExclusive(&rumbleLock);
 }
 
 class Loop {
 public:
 	void run() noexcept {
 		timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-		if (!timer)
-			timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+		if (!timer) {
+			fail(Problem::NoTimer, GetLastError());
+			return;
+		}
 		const HANDLE events[] = { stopEvent, settingsEvent, timer };
 		for (;;) {
 			const uint64_t word = settingsWord->load();
-			// Off, and after a failure, there is nothing to time: only the events are waited for. Windows announces
-			// a device each time a controller is plugged in, this program's included, so that never cuts a retry short.
-			DWORD count = 2;
-			DWORD timeout = INFINITE;
 			if (!lite::unpack(word).enabled) {
 				unplug();
 				set_status({});
-			} else if (!target && !plug()) {
-				timeout = RetryMs;
-			} else {
-				count = 3;
+				retryAt = 0;
+			} else if (target)
 				tick(word);
-				if (!target) {
-					count = 2;
-					timeout = RetryMs;
-				}
+			else if (GetTickCount64() >= retryAt)
+				plug();
+			// Off, and after a failure, there is nothing to time: only the events are waited for. Neither a moved slider
+			// nor a device Windows announces, this program's own included, makes the next try come sooner.
+			const DWORD count = target ? 3 : 2;
+			DWORD timeout = INFINITE;
+			if (!target && lite::unpack(word).enabled) {
+				const ULONGLONG now = GetTickCount64();
+				timeout = retryAt > now ? static_cast<DWORD>(retryAt - now) : 0;
 			}
 			if (WaitForMultipleObjects(count, events, FALSE, timeout) == WAIT_OBJECT_0)
 				break;
@@ -86,16 +99,18 @@ private:
 	int source = -1;
 	unsigned connected = 0;
 	bool aiming = false;
-	DWORD lastPacket = 0;
+	Report lastRead{};
 	uint64_t lastWord = 0;
 	bool readOnce = false;
 	Report lastSent{};
 	ULONGLONG lastChange = 0;
 	ULONGLONG lastScan = 0;
+	ULONGLONG retryAt = 0;
 
 	bool fail(Problem problem, uint32_t error = 0) noexcept {
 		lastError = error;
 		unplug();
+		retryAt = GetTickCount64() + RetryMs;
 		set_status({ .state = LoopState::Problem, .problem = problem });
 		return false;
 	}
@@ -106,7 +121,7 @@ private:
 	}
 
 	bool plug() noexcept {
-		if (!xinput.get && !xinput.load())
+		if ((!xinput.get || !xinput.set) && !xinput.load())
 			return fail(Problem::XInputMissing);
 		if (!v.vigem_alloc && !vigem_load(v)) {
 			v = {};
@@ -142,9 +157,10 @@ private:
 	}
 
 	void unplug() noexcept {
+		if (target)
+			v.vigem_target_x360_unregister_notification(target);
 		release_source();
 		if (target) {
-			v.vigem_target_x360_unregister_notification(target);
 			v.vigem_target_x360_update(client, target, {});
 			v.vigem_target_remove(client, target);
 			v.vigem_target_free(target);
@@ -171,11 +187,7 @@ private:
 	}
 
 	void release_source() noexcept {
-		const int slot = rumbleSlot.exchange(-1);
-		if (slot >= 0) {
-			XINPUT_VIBRATION none{};
-			xinput.set(static_cast<DWORD>(slot), &none);
-		}
+		move_rumble(-1);
 		source = -1;
 		aiming = false;
 	}
@@ -199,19 +211,26 @@ private:
 	}
 
 	void tick(uint64_t word) noexcept {
+		PadState state;
 		if (source < 0) {
 			find_source();
 			if (source < 0)
 				return;
 		}
-		PadState state;
 		if (!xinput.read(source, state)) {
+			// When both went, as after sleep, they may come back in each other's place: the own one is found again.
+			PadState unused;
+			if (!xinput.read(own, unused)) {
+				unplug();
+				return;
+			}
 			search();
 			send({});
 			return;
 		}
 		const ULONGLONG now = GetTickCount64();
-		if (readOnce && state.packet == lastPacket && word == lastWord) {
+		// The report itself is compared, not its packet number: what counts is whether there is anything new to send.
+		if (readOnce && state.report == lastRead && word == lastWord) {
 			if (period == ActivePeriodMs && now - lastChange > IdleAfterMs) {
 				set_period(IdlePeriodMs);
 				show(LoopState::Idle);
@@ -219,7 +238,7 @@ private:
 			return;
 		}
 		readOnce = true;
-		lastPacket = state.packet;
+		lastRead = state.report;
 		lastWord = word;
 		lastChange = now;
 		set_period(ActivePeriodMs);
@@ -236,8 +255,14 @@ private:
 	void find_source() noexcept {
 		const ULONGLONG now = GetTickCount64();
 		const bool all = devicesChanged.exchange(false) || lastScan == 0 || now - lastScan > RescanMs;
-		if (all)
+		if (all) {
 			lastScan = now;
+			PadState unused;
+			if (!xinput.read(own, unused)) {
+				unplug();
+				return;
+			}
+		}
 		unsigned found = 0;
 		unsigned active = 0;
 		for (int slot = 0; slot < lite::SlotCount; slot++) {
@@ -252,7 +277,7 @@ private:
 		source = lite::pick_source(connected, active, own, -1);
 		if (source >= 0) {
 			readOnce = false;
-			rumbleSlot = source;
+			move_rumble(source);
 		}
 	}
 };

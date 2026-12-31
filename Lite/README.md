@@ -27,7 +27,7 @@ With several controllers connected, press a button on the one to use.
   sensitivity in the game.
 
 Settings are kept in `%APPDATA%\x360ce-lite\settings.ini`. `AdsOn` and `AdsOff` there, from 0 to 255, set how far the left
-trigger is pulled when ADS starts and ends.
+trigger is pulled when ADS starts and ends. `AdsOff` must be the smaller one.
 
 ## Your real controller must be hidden from the game
 

@@ -8,7 +8,7 @@
 #include <cstdint>
 
 enum class LoopState : uint8_t { Off, Problem, Probing, NoSource, Active, Idle };
-enum class Problem : uint8_t { None, XInputMissing, LibraryMissing, BusNotFound, NoFreeSlot, NotIdentified, Other };
+enum class Problem : uint8_t { None, XInputMissing, LibraryMissing, BusNotFound, NoFreeSlot, NotIdentified, NoTimer, Other };
 
 struct LoopStatus {
 	LoopState state = LoopState::Off;

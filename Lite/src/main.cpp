@@ -18,6 +18,7 @@ constexpr wchar_t MutexName[] = L"Local\\x360ce.Lite";
 
 std::atomic<uint64_t> settingsWord;
 lite::Settings settings;
+lite::Settings saved; // As the file holds them.
 wchar_t iniPath[MAX_PATH];
 UINT showMessage;
 UINT taskbarCreated;
@@ -61,11 +62,11 @@ void load_settings() noexcept {
 		settings.adsOn = static_cast<uint8_t>(on);
 		settings.adsOff = static_cast<uint8_t>(off);
 	}
+	saved = settings;
 	settingsWord = lite::pack(settings);
 }
 
 void save_settings() noexcept {
-	static lite::Settings saved = lite::unpack(settingsWord);
 	if (saved == settings)
 		return;
 	saved = settings;
@@ -107,6 +108,7 @@ void status_text(wchar_t (&text)[128]) noexcept {
 		case Problem::BusNotFound: fixed = L"The ViGEmBus driver is not installed or not running."; break;
 		case Problem::NoFreeSlot: fixed = L"The virtual controller driver has no free place."; break;
 		case Problem::NotIdentified: fixed = L"The virtual controller did not appear. Windows allows four controllers."; break;
+		case Problem::NoTimer: fixed = L"Windows gave no precise timer. Windows 10 version 1803 or later is needed."; break;
 		default:
 			swprintf_s(text, L"The virtual controller driver answered error 0x%08X.", padloop_last_error());
 			return;
@@ -125,21 +127,23 @@ void show_values(HWND window) noexcept {
 
 // ---- Tray ----
 
-void tray(HWND window, DWORD message) noexcept {
+bool tray(HWND window, DWORD message) noexcept {
 	NOTIFYICONDATAW data{ .cbSize = sizeof(data), .hWnd = window, .uID = 1, .uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
 		.uCallbackMessage = WM_APP_TRAY, .hIcon = LoadIconW(nullptr, IDI_APPLICATION) };
 	swprintf_s(data.szTip, L"x360ce Lite%s\nHip fire %d %%, ADS %d %%", settings.enabled ? L"" : L" (off)", settings.hip, settings.ads);
-	Shell_NotifyIconW(message, &data);
+	if (!Shell_NotifyIconW(message, &data))
+		return false;
 	if (message == NIM_ADD) {
 		data.uVersion = NOTIFYICON_VERSION_4;
 		Shell_NotifyIconW(NIM_SETVERSION, &data);
 	}
+	return true;
 }
 
 void hide_to_tray(HWND window) noexcept {
-	inTray = true;
-	tray(window, NIM_ADD);
-	ShowWindow(window, SW_HIDE);
+	inTray = tray(window, NIM_ADD);
+	// Without an icon to bring it back, the window stays on the taskbar.
+	ShowWindow(window, inTray ? SW_HIDE : SW_MINIMIZE);
 }
 
 void restore(HWND window) noexcept {
@@ -258,6 +262,10 @@ INT_PTR CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 void keep_timer_speed() noexcept {
 	PROCESS_POWER_THROTTLING_STATE state{ .Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
 		.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, .StateMask = 0 };
+	if (SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state)))
+		return;
+	// Windows 10 knows only the first of the two.
+	state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
 	SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
 }
 
