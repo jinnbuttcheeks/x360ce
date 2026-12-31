@@ -3,6 +3,7 @@
 
 #include "../src/sens.h"
 #include "../src/hide_plan.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -39,6 +40,26 @@ static void stops_at_the_edge_and_keeps_direction() {
 		}
 }
 
+// What a game with this dead zone makes of the stick: from 0 inside it to 1 at the edge.
+static double seen_by_game(Stick stick, int deadZone) {
+	const double way = std::max(std::abs(int{ stick.x }), std::abs(int{ stick.y })) / 32768.0;
+	return std::max(0.0, (way - deadZone / 100.0) / (1 - deadZone / 100.0));
+}
+
+static void low_values_get_past_the_dead_zone() {
+	CHECK((scale_stick({ 32767, 0 }, 50, 50) == Stick{ 24576, 0 }));
+	CHECK((scale_stick({ 16000, -16000 }, 50, 50) == Stick{ 16000, -16000 })); // Inside it nothing changes.
+	CHECK((scale_stick({ 20000, -9000 }, 100, 50) == Stick{ 20000, -9000 }));
+	CHECK((scale_stick({ 32767, 0 }, 200, 50) == Stick{ 32767, 0 }));
+	for (int deadZone : { 0, 25, 50, 70 })
+		for (int percent : { 10, 50, 90, 150 })
+			for (int x = 0; x <= 32767; x += 97) {
+				const Stick in{ static_cast<int16_t>(-x), static_cast<int16_t>(x / 3) };
+				const double expected = std::min(1.0, seen_by_game(in, deadZone) * percent / 100);
+				CHECK(std::abs(seen_by_game(scale_stick(in, percent, deadZone), deadZone) - expected) < 0.0002);
+			}
+}
+
 static void aims_with_hysteresis() {
 	bool aiming = false;
 	const struct { uint8_t trigger; bool expected; } steps[] = {
@@ -66,13 +87,14 @@ static void changes_only_the_right_stick() {
 }
 
 static void settings_survive_packing() {
-	const Settings s{ .hip = 200, .ads = 10, .adsOn = 255, .adsOff = 254, .enabled = false };
+	const Settings s{ .hip = 200, .ads = 10, .adsOn = 255, .adsOff = 254, .deadZone = 70, .enabled = false };
 	CHECK(unpack(pack(s)) == s);
 	CHECK(unpack(pack(Settings{})) == Settings{});
 	CHECK(clamp_percent(9) == 100);
 	CHECK(clamp_percent(201) == 100);
 	CHECK(clamp_percent(10) == 10);
 	CHECK(clamp_percent(200) == 200);
+	CHECK(clamp_dead_zone(70) == 70 && clamp_dead_zone(71) == 0 && clamp_dead_zone(-1) == 0);
 }
 
 static void picks_the_real_controller() {
@@ -147,6 +169,7 @@ int main() {
 	unchanged_at_100();
 	scales_and_rounds();
 	stops_at_the_edge_and_keeps_direction();
+	low_values_get_past_the_dead_zone();
 	aims_with_hysteresis();
 	changes_only_the_right_stick();
 	settings_survive_packing();

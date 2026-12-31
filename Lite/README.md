@@ -20,8 +20,9 @@ mapping software" as unauthorized. x360ce Lite does nothing to hide itself, HidH
 
 With several controllers connected, press a button on the one to use.
 
-- **Below 100 %** the stick turns more slowly, at the edge too. The game's own dead zone also takes up more of the travel:
-  lower it in the game if small movements stop registering.
+- **Below 100 %** the stick turns more slowly, at the edge too. If the game then ignores the stick, the stick stays inside
+  the game's dead zone: raise `Game dead zone` until it works again, or lower the dead zone in the game. If a full push at
+  50 % does nothing, start with 50 %. `Game dead zone` changes nothing while the sensitivity is 100 %.
 - **Above 100 %** the stick reaches full speed before its edge. The top speed itself does not rise: for that, raise the
   sensitivity in the game.
 

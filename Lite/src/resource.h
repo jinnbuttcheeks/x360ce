@@ -9,6 +9,8 @@
 #define IDC_STATUS 106
 #define IDC_NOTE 107
 #define IDC_HIDE 108
+#define IDC_DEAD_ZONE 109
+#define IDC_DEAD_ZONE_VALUE 110
 #define IDM_OPEN 200
 #define IDM_ENABLED 201
 #define IDM_EXIT 202

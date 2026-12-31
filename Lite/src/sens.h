@@ -26,6 +26,7 @@ struct Stick {
 inline constexpr int MinPercent = 10;
 inline constexpr int MaxPercent = 200;
 inline constexpr int DefaultPercent = 100;
+inline constexpr int MaxDeadZone = 70;
 inline constexpr int SlotCount = 4;
 
 struct Settings {
@@ -34,6 +35,8 @@ struct Settings {
 	// The left trigger aims from adsOn up, and stops aiming at adsOff and below.
 	uint8_t adsOn = 40;
 	uint8_t adsOff = 24;
+	// How much of the stick's way the game ignores, in percent.
+	uint8_t deadZone = 0;
 	bool enabled = true;
 	bool operator==(const Settings&) const = default;
 };
@@ -43,23 +46,29 @@ constexpr int clamp_percent(int percent) noexcept {
 	return percent < MinPercent || percent > MaxPercent ? DefaultPercent : percent;
 }
 
+constexpr int clamp_dead_zone(int percent) noexcept { return percent < 0 || percent > MaxDeadZone ? 0 : percent; }
+
 constexpr uint64_t pack(const Settings& s) noexcept {
 	return uint64_t{ s.hip } | uint64_t{ s.ads } << 8 | uint64_t{ s.adsOn } << 16 | uint64_t{ s.adsOff } << 24
-		| uint64_t{ s.enabled } << 32;
+		| uint64_t{ s.enabled } << 32 | uint64_t{ s.deadZone } << 40;
 }
 
 constexpr Settings unpack(uint64_t word) noexcept {
 	return { static_cast<uint8_t>(word), static_cast<uint8_t>(word >> 8), static_cast<uint8_t>(word >> 16),
-		static_cast<uint8_t>(word >> 24), (word >> 32 & 1) != 0 };
+		static_cast<uint8_t>(word >> 24), static_cast<uint8_t>(word >> 40), (word >> 32 & 1) != 0 };
 }
 
 // Both axes are scaled by one factor, which is lowered when the longer axis would pass the end of its range.
 // Cutting off each axis alone would turn the direction towards a diagonal.
-constexpr Stick scale_stick(Stick in, int percent) noexcept {
+// Only the way beyond the game's dead zone is scaled: scaling all of it would leave a low percentage inside the dead
+// zone, where the game ignores the stick altogether. Within the dead zone the stick stays as it is.
+constexpr Stick scale_stick(Stick in, int percent, int deadZone = 0) noexcept {
 	const int longest = std::max(std::abs(int{ in.x }), std::abs(int{ in.y }));
-	if (percent == DefaultPercent || longest == 0)
+	const double ignored = deadZone * 32768 / 100.0;
+	if (percent == DefaultPercent || longest <= ignored)
 		return in;
-	const double factor = std::min(percent / 100.0, 32768.0 / longest);
+	const double wanted = ignored + (longest - ignored) * percent / 100.0;
+	const double factor = std::min(wanted, 32768.0) / longest;
 	const auto scale = [factor](int value) {
 		const double scaled = value * factor;
 		const int rounded = static_cast<int>(scaled < 0 ? scaled - 0.5 : scaled + 0.5);
@@ -75,7 +84,7 @@ constexpr bool update_ads(bool wasAiming, uint8_t trigger, uint8_t on, uint8_t o
 
 constexpr Report map_report(const Report& in, const Settings& s, bool& aiming) noexcept {
 	aiming = update_ads(aiming, in.lt, s.adsOn, s.adsOff);
-	const Stick right = scale_stick({ in.rx, in.ry }, aiming ? s.ads : s.hip);
+	const Stick right = scale_stick({ in.rx, in.ry }, aiming ? s.ads : s.hip, s.deadZone);
 	Report out = in;
 	out.rx = right.x;
 	out.ry = right.y;
