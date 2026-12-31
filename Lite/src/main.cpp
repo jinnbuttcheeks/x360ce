@@ -8,6 +8,7 @@
 #include <shlobj.h>
 #include <cwchar>
 #include "pad_loop.h"
+#include "hidhide.h"
 #include "resource.h"
 #include "sens.h"
 
@@ -23,6 +24,8 @@ wchar_t iniPath[MAX_PATH];
 UINT showMessage;
 UINT taskbarCreated;
 bool inTray;
+bool hideController = true;
+bool showOnly; // Started with --show: only undo what an earlier run hid.
 
 // ---- Settings file ----
 
@@ -31,6 +34,7 @@ void find_ini() noexcept {
 	wchar_t** arguments = CommandLineToArgvW(GetCommandLineW(), &count);
 	if (arguments && count == 3 && wcscmp(arguments[1], L"--ini") == 0)
 		GetFullPathNameW(arguments[2], MAX_PATH, iniPath, nullptr);
+	showOnly = arguments && count == 2 && wcscmp(arguments[1], L"--show") == 0;
 	LocalFree(arguments);
 	if (iniPath[0])
 		return;
@@ -56,6 +60,7 @@ void load_settings() noexcept {
 	settings.hip = static_cast<uint8_t>(lite::clamp_percent(read_number(L"Hip", settings.hip)));
 	settings.ads = static_cast<uint8_t>(lite::clamp_percent(read_number(L"Ads", settings.ads)));
 	settings.enabled = read_number(L"Enabled", 1) != 0;
+	hideController = read_number(L"Hide", 1) != 0;
 	const int on = read_number(L"AdsOn", settings.adsOn);
 	const int off = read_number(L"AdsOff", settings.adsOff);
 	if (off >= 0 && off < on && on <= 255) {
@@ -81,14 +86,6 @@ void apply_settings() noexcept {
 }
 
 // ---- Texts ----
-
-bool hidhide_installed() noexcept {
-	HKEY key;
-	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\HidHide", 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
-		return false;
-	RegCloseKey(key);
-	return true;
-}
 
 void status_text(wchar_t (&text)[128]) noexcept {
 	const LoopStatus now = padloop_status();
@@ -125,6 +122,40 @@ void show_values(HWND window) noexcept {
 	SetDlgItemTextW(window, IDC_ADS_VALUE, text);
 }
 
+// ---- Hiding the real controller ----
+
+constexpr UINT_PTR HideTimer = 1;
+
+void show_hiding(HWND window, HideState state) noexcept {
+	const wchar_t* text = L"";
+	switch (state) {
+	case HideState::Off: text = L"Hiding is OFF: games also see your real controller."; break;
+	case HideState::NotInstalled: text = L"Hiding is OFF: HidHide is not installed, so games also see your real controller."; break;
+	case HideState::Hidden: text = L"Hiding is ON: only this program sees your real controller. Start the game after this."; break;
+	case HideState::Busy: text = L"HidHide does not answer. Close its own window; this program tries again by itself."; break;
+	case HideState::Inverse: text = L"Hiding is OFF: HidHide's \"inverse application cloak\" is on. Turn it off there first."; break;
+	case HideState::OthersListed: text = L"Hiding is OFF: HidHide is off but lists other devices, which would vanish too. Turn it on or clear the list there."; break;
+	case HideState::NotFound: text = L"Hiding is OFF: this controller is virtual, or two alike are connected."; break;
+	case HideState::Failed: text = L"Hiding failed: HidHide refused the change."; break;
+	}
+	SetDlgItemTextW(window, IDC_NOTE, text);
+}
+
+// Hides or shows the real controller, whichever the window and the controller in use now ask for. While switched on,
+// a controller that drops out stays hidden, so that a game does not grab it when it comes back.
+void update_hiding(HWND window) noexcept {
+	static HideState state = HideState::Off;
+	const LoopStatus now = padloop_status();
+	KillTimer(window, HideTimer);
+	if (!settings.enabled || !hideController)
+		state = hidhide_show() ? HideState::Off : HideState::Busy;
+	else if (now.source >= 0)
+		state = hidhide_hide(now.source);
+	show_hiding(window, state);
+	if (state == HideState::Busy)
+		SetTimer(window, HideTimer, 2000, nullptr);
+}
+
 // ---- Tray ----
 
 bool tray(HWND window, DWORD message) noexcept {
@@ -159,6 +190,7 @@ void set_enabled(HWND window, bool enabled) noexcept {
 	CheckDlgButton(window, IDC_ENABLED, enabled ? BST_CHECKED : BST_UNCHECKED);
 	apply_settings();
 	save_settings();
+	update_hiding(window);
 	if (inTray)
 		tray(window, NIM_MODIFY);
 }
@@ -195,9 +227,8 @@ INT_PTR CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 		setup_slider(window, IDC_HIP, settings.hip);
 		setup_slider(window, IDC_ADS, settings.ads);
 		show_values(window);
-		SetDlgItemTextW(window, IDC_NOTE, hidhide_installed()
-			? L"HidHide found: hide the real controller there, and add this program to its application list."
-			: L"HidHide is not installed, so games also see your real controller. See the README.");
+		CheckDlgButton(window, IDC_HIDE, hideController ? BST_CHECKED : BST_UNCHECKED);
+		show_hiding(window, HideState::Off);
 		return TRUE;
 	case WM_HSCROLL:
 		settings.hip = static_cast<uint8_t>(SendDlgItemMessageW(window, IDC_HIP, TBM_GETPOS, 0, 0));
@@ -210,6 +241,11 @@ INT_PTR CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 	case WM_COMMAND:
 		if (LOWORD(wParam) == IDC_ENABLED)
 			set_enabled(window, IsDlgButtonChecked(window, IDC_ENABLED) == BST_CHECKED);
+		else if (LOWORD(wParam) == IDC_HIDE) {
+			hideController = IsDlgButtonChecked(window, IDC_HIDE) == BST_CHECKED;
+			write_number(L"Hide", hideController);
+			update_hiding(window);
+		}
 		return TRUE;
 	case WM_SYSCOMMAND:
 		if ((wParam & 0xFFF0) != SC_MINIMIZE)
@@ -220,6 +256,11 @@ INT_PTR CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 		wchar_t text[128];
 		status_text(text);
 		SetDlgItemTextW(window, IDC_STATUS, text);
+		static int lastSource = -1;
+		if (const int source = padloop_status().source; source != lastSource) {
+			lastSource = source;
+			update_hiding(window);
+		}
 		return TRUE;
 	}
 	case WM_APP_TRAY:
@@ -232,6 +273,9 @@ INT_PTR CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 		if (wParam == DBT_DEVNODES_CHANGED)
 			padloop_devices_changed();
 		return TRUE;
+	case WM_TIMER:
+		update_hiding(window);
+		return TRUE;
 	case WM_CLOSE:
 		DestroyWindow(window);
 		return TRUE;
@@ -239,6 +283,7 @@ INT_PTR CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 		if (wParam) {
 			save_settings();
 			padloop_stop();
+			hidhide_show();
 		}
 		return TRUE;
 	case WM_DESTROY:
@@ -246,6 +291,10 @@ INT_PTR CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 			tray(window, NIM_DELETE);
 		save_settings();
 		padloop_stop();
+		while (!hidhide_show())
+			if (MessageBoxW(nullptr, L"Your controller is still hidden, because HidHide does not answer. Close HidHide's own window, then "
+				L"choose Retry. After Cancel, starting x360ce Lite again shows it.", L"x360ce Lite", MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY)
+				break;
 		PostQuitMessage(0);
 		return TRUE;
 	}
@@ -283,6 +332,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
 	keep_timer_speed();
 	find_ini();
 	load_settings();
+	const bool shown = hidhide_recover(iniPath);
+	if (showOnly) {
+		MessageBoxW(nullptr, shown ? L"x360ce Lite hides no controller now."
+			: L"HidHide does not answer. Close its own window and try again.", L"x360ce Lite", MB_OK);
+		return !shown;
+	}
 	const INITCOMMONCONTROLSEX controls{ sizeof(controls), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
 	InitCommonControlsEx(&controls);
 	const HWND window = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_MAIN), nullptr, window_proc, 0);

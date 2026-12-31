@@ -106,7 +106,7 @@ static wchar_t ini[MAX_PATH];
 static void write_ini(int hip, int ads, int enabled) {
 	FILE* file;
 	if (_wfopen_s(&file, ini, L"w") == 0) {
-		std::fprintf(file, "[Lite]\nHip=%d\nAds=%d\nEnabled=%d\n", hip, ads, enabled);
+		std::fprintf(file, "[Lite]\nHip=%d\nAds=%d\nEnabled=%d\nHide=0\n", hip, ads, enabled);
 		std::fclose(file);
 	}
 }

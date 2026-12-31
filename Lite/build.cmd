@@ -20,7 +20,7 @@ cl %CFLAGS% tests\sens_tests.cpp /Fe:build\sens_tests.exe /link %LFLAGS% /SUBSYS
 build\sens_tests.exe || exit /b 1
 
 rc /nologo /fo build\obj\lite.res src\lite.rc || exit /b 1
-cl %CFLAGS% src\main.cpp src\pad_loop.cpp build\obj\lite.res /Fe:build\x360ce-lite.exe /link %LFLAGS% /MANIFEST:NO /SUBSYSTEM:WINDOWS user32.lib shell32.lib comctl32.lib advapi32.lib || exit /b 1
+cl %CFLAGS% src\main.cpp src\pad_loop.cpp src\hidhide.cpp build\obj\lite.res /Fe:build\x360ce-lite.exe /link %LFLAGS% /MANIFEST:NO /SUBSYSTEM:WINDOWS user32.lib shell32.lib comctl32.lib cfgmgr32.lib || exit /b 1
 if exist tests\e2e.cpp (
     cl %CFLAGS% tests\e2e.cpp /Fe:build\lite_e2e.exe /link %LFLAGS% /SUBSYSTEM:CONSOLE user32.lib || exit /b 1
 )

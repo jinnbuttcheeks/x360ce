@@ -2,6 +2,7 @@
 // version 3 or later. It comes without any warranty. See Native/lgpl-3.0.txt.
 
 #include "../src/sens.h"
+#include "../src/hide_plan.h"
 #include <cmath>
 #include <cstdio>
 
@@ -92,7 +93,57 @@ static void knows_a_used_controller() {
 	CHECK(is_active({ .ry = -32768 }));
 }
 
+static void hides_and_takes_back_only_its_own() {
+	const std::wstring program = L"\\Device\\HarddiskVolume3\\lite.exe";
+	const Texts pad = { L"USB\\PAD&MI_00\\1", L"HID\\PAD&IG_00\\2" };
+	const HideSettings empty;
+	const HideSettings used{ .devices = { L"HID\\WHEEL\\1", L"hid\\pad&ig_00\\2" }, .programs = { L"\\Device\\HarddiskVolume3\\other.exe" }, .active = true };
+	for (const auto& before : { empty, used }) {
+		HideSettings settings = before;
+		HideRecord record;
+		CHECK(plan_hide(settings, record, pad, program) == HidePlan::Ready);
+		CHECK(settings.active && contains(settings.programs, program));
+		CHECK(contains(settings.devices, pad[0]) && contains(settings.devices, pad[1]));
+		const HideSettings hidden = settings;
+		const HideRecord first = record;
+		CHECK(plan_hide(settings, record, pad, program) == HidePlan::Ready); // A second time changes nothing.
+		CHECK(settings == hidden && record.devices == first.devices);
+		plan_show(settings, record);
+		CHECK(settings == before);
+	}
+}
+
+static void leaves_other_hidhide_settings_alone() {
+	const Texts pad = { L"HID\\PAD\\1" };
+	HideRecord record;
+	HideSettings off{ .devices = { L"HID\\WHEEL\\1" } };
+	HideSettings settings = off;
+	CHECK(plan_hide(settings, record, pad, L"lite.exe") == HidePlan::OthersListed);
+	CHECK(settings == off && record.empty());
+	const HideSettings turned{ .active = true, .inverse = true };
+	settings = turned;
+	CHECK(plan_hide(settings, record, pad, L"lite.exe") == HidePlan::Inverse);
+	CHECK(settings == turned && record.empty());
+	// Somebody lists another device while this program hides one: HidHide stays on for that.
+	settings = {};
+	plan_hide(settings, record, pad, L"lite.exe");
+	settings.devices.push_back(L"HID\\WHEEL\\1");
+	plan_show(settings, record);
+	CHECK(settings.active && settings.devices == off.devices && settings.programs.empty());
+}
+
+static void reads_and_writes_hidhide_lists() {
+	using namespace std::string_view_literals;
+	CHECK(join_multi({}) == L"\0\0"sv);
+	CHECK(join_multi({ L"a", L"bc" }) == L"a\0bc\0\0"sv);
+	CHECK(split_multi(L"\0\0"sv).empty() && split_multi({}).empty());
+	CHECK((split_multi(L"a\0bc\0\0"sv) == Texts{ L"a", L"bc" }));
+}
+
 int main() {
+	hides_and_takes_back_only_its_own();
+	leaves_other_hidhide_settings_alone();
+	reads_and_writes_hidhide_lists();
 	unchanged_at_100();
 	scales_and_rounds();
 	stops_at_the_edge_and_keeps_direction();

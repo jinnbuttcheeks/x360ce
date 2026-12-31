@@ -8,10 +8,9 @@ virtual Xbox 360 controller through the [ViGEmBus](https://github.com/nefarius/V
 
 ## Before you play online
 
-Some online games ban programs that remap controller input. Activision's
-[security policy](https://support.activision.com/articles/call-of-duty-security-and-enforcement-policy) lists "input
-mapping software" as unauthorized. Call of Duty has its own ADS sensitivity multipliers: use those there, and do not run
-this program with it. x360ce Lite does nothing to hide itself or its virtual controller.
+Do not run this program with Call of Duty or any other online game that bans programs like it: see Activision's
+[security policy](https://support.activision.com/articles/call-of-duty-security-and-enforcement-policy), which lists "input
+mapping software" as unauthorized. x360ce Lite does nothing to hide itself, HidHide or its virtual controller.
 
 ## Use
 
@@ -29,15 +28,24 @@ With several controllers connected, press a button on the one to use.
 Settings are kept in `%APPDATA%\x360ce-lite\settings.ini`. `AdsOn` and `AdsOff` there, from 0 to 255, set how far the left
 trigger is pulled when ADS starts and ends. `AdsOff` must be the smaller one.
 
-## Your real controller must be hidden from the game
+## Hiding the real controller
 
 The game sees two controllers: the real one and the virtual one. If it reads the real one, nothing changes; if it reads
-both, they fight each other. [HidHide](https://github.com/nefarius/HidHide) hides the real one. In its configuration
-program, add `x360ce-lite.exe` to the applications, tick the real controller under devices, and turn hiding on.
-[Help.HidHide](../docs/Help.HidHide.md) names a problem it causes on some computers.
+both, they fight each other. With the [HidHide](https://github.com/nefarius/HidHide) driver installed, x360ce Lite hides
+the real one from every other program:
 
-Without HidHide it can work in a game that uses only the first controller, if you start x360ce Lite before you turn the
-real controller on.
+- Connect the controller and start x360ce Lite **before** the game. A game that is already running keeps the controller it
+  has opened.
+- The window says whether hiding is on. Clear `Hide the real controller from games` to do without.
+- Switching off or closing x360ce Lite shows the controller again. If it was ended by force, the next start does that.
+- It takes out of HidHide's lists only what it added itself. Where HidHide's other settings stand in the way, it changes
+  nothing and says so.
+
+To show the controller by hand, close x360ce Lite and run `x360ce-lite.exe --show`. Or open HidHide Configuration Client,
+clear `Enable device hiding`, or untick the controller under `Devices`. If a game still does not find the controller
+afterwards, unplug it and plug it in again.
+
+[Help.HidHide](../docs/Help.HidHide.md) names a problem HidHide causes on some computers.
 
 ## Build
 
